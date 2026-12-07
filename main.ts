@@ -1,44 +1,56 @@
-// Sunset Strikers — a make.fun game entry (Node 22, standard library only).
-// The game is this directory's game/ folder: plain static files a desktop browser
-// loads offline (game/index.html and its ES modules, no library, no network request).
-// This program hands it in: it copies game/ and screenshots/ from beside this file
-// to /output and writes /output/dossier.json with the vendored make.fun library.
-//
-// Serve it locally with `python3 -m http.server 8080 --directory game`,
-// then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
-
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// main.ts — hands the Sunset Strikers entry in. Copies game/ and
+// screenshots/ from beside this file into the output directory (or
+// /output, or MAKEFUN_OUTPUT_DIR when set) and writes /output/dossier.json
+// with buildDossier from vendor/makefun-game.ts. Node 22, standard
+// library only, no network, deterministic: two runs write the same bytes.
+import { cpSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError } from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-}
-
-// The scorer's caps: 3-4 screenshots, each at most 256 KiB; game/ at most 993
-// files and 48 MiB in all; dossier text at most 160 KiB.
-const caps = {
+// The competition's caps, from RULES.txt: dossier text at most 160 KiB,
+// at most 4 screenshots of 256 KiB each, game/ at most 993 files and
+// 48 MiB, every path at most 1000 bytes.
+const CAPS = {
   text_max_bytes: 163840,
-  screenshots: { max: 4, max_bytes: 262144 },
+  screenshot_max_bytes: 262144,
+  screenshot_max_count: 4,
   game_max_files: 993,
   game_max_bytes: 50331648,
-  game_path_max_bytes: 1000,
+  path_max_bytes: 1000,
 };
 
-try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log(`dossier.json written to ${out}`);
-} catch (err) {
-  if (!(err instanceof DossierError)) throw err;
-  console.error(`main.ts: no dossier.json written: ${err.message}`);
-  process.exitCode = 1;
+function main(): void {
+  const root = dirname(fileURLToPath(import.meta.url));
+  const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+  const gameDir = join(root, 'game');
+  const shotsDir = join(root, 'screenshots');
+
+  if (!existsSync(gameDir)) {
+    console.error('main.ts: game/ not found beside main.ts');
+    process.exit(1);
+  }
+  if (!existsSync(shotsDir)) {
+    console.error('main.ts: screenshots/ not found beside main.ts');
+    process.exit(1);
+  }
+
+  mkdirSync(outDir, { recursive: true });
+  cpSync(gameDir, join(outDir, 'game'), { recursive: true });
+  cpSync(shotsDir, join(outDir, 'screenshots'), { recursive: true });
+
+  let dossier: Uint8Array;
+  try {
+    dossier = buildDossier(outDir, CAPS);
+  } catch (err) {
+    if (err instanceof DossierError) {
+      console.error(`main.ts: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
+  writeFileSync(join(outDir, 'dossier.json'), dossier);
+  console.log(`main.ts: wrote ${join(outDir, 'dossier.json')} (${dossier.length} bytes)`);
 }
+
+main();
