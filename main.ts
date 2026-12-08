@@ -1,9 +1,9 @@
-// main.ts — hands the Sunset Strikers entry in. Copies game/ and
+// main.ts -- hands the Sunset Strikers entry in. Copies game/ and
 // screenshots/ from beside this file into the output directory (or
 // /output, or MAKEFUN_OUTPUT_DIR when set) and writes /output/dossier.json
 // with buildDossier from vendor/makefun-game.ts. Node 22, standard
 // library only, no network, deterministic: two runs write the same bytes.
-import { cpSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError } from './vendor/makefun-game.ts';
@@ -19,6 +19,15 @@ const CAPS = {
   game_max_bytes: 50331648,
   path_max_bytes: 1000,
 };
+
+function countFiles(dir: string): number {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    total += 1;
+    if (entry.isDirectory()) total += countFiles(join(dir, entry.name));
+  }
+  return total;
+}
 
 function main(): void {
   const root = dirname(fileURLToPath(import.meta.url));
@@ -50,7 +59,9 @@ function main(): void {
     throw err;
   }
   writeFileSync(join(outDir, 'dossier.json'), dossier);
-  console.log(`main.ts: wrote ${join(outDir, 'dossier.json')} (${dossier.length} bytes)`);
+  console.log(
+    `main.ts: copied ${countFiles(gameDir)} game files, wrote ${join(outDir, 'dossier.json')} (${dossier.length} bytes)`,
+  );
 }
 
 main();

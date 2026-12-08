@@ -6,21 +6,32 @@
 
 A complete, original 5-a-side soccer game that plays offline in a desktop
 browser from its own files. Amber FC take on Teal United in a 2-minute match
-on a striped sunset pitch: dribble, pass, shoot, and beat the keeper before
-the clock runs out.
+on a striped sunset pitch: shape the move with passes and through balls,
+beat the press with a burst of pace, and beat the keeper before the clock
+runs out.
 
 ## How to play
 
 - **Move:** WASD or arrow keys (you control the ringed Amber player).
-- **Shoot:** Space shoots at the Teal goal; or click anywhere on the pitch to
-  aim a shot at that spot.
-- **Pass:** X passes to your nearest teammate.
+- **Sprint:** hold Shift — sprinting drains stamina, and a winded player
+  runs slower, so save it for the run that matters.
+- **Shoot:** Space shoots at the Teal goal, aiming at the corner farthest
+  from the keeper; or click anywhere on the pitch to aim a shot at that
+  spot. Close in the shot stays low and driven, from distance it rises
+  and dips.
+- **Pass:** X passes to your freest teammate — or threads a through ball
+  into space when a runner is on.
 - **Switch player:** Q cycles to the Amber outfielder nearest the ball.
-- The nearest Amber player automatically takes a loose ball; the nearest Teal
-  defender presses your carrier and can knock the ball loose. Goalkeepers
-  shadow the ball and rush out when it gets close.
-- A goal pauses play for a celebration, then the conceding team kicks off.
-  At 0:00 the match ends and any key starts a rematch.
+- The nearest Amber player automatically takes a loose ball; one Teal
+  defender presses your carrier while a second holds goal-side and cuts
+  the passing lane. Goalkeepers shadow the ball, rush out when it gets
+  close, parry fast shots and catch slow ones, then start the next attack.
+- Every player has traits by role: forwards are quicker and finish
+  better, defenders tackle better. A goal sends the crowd roaring and
+  the confetti flying, then the conceding team kicks off. At 0:00 the
+  match ends, the full-time screen shows the score and the match
+  statistics (shots, passes, tackles, saves, interceptions, pass
+  accuracy), and any key starts a rematch.
 
 ## Play it
 
@@ -29,7 +40,19 @@ python3 -m http.server 8080 --directory game
 # open http://localhost:8080 in desktop Chrome
 ```
 
-Screenshots are staged scenes of the real game (`?shot=start|play|goal|end`).
+Screenshots are staged scenes of the real game (`?shot=play|goal|end|start`).
+The cover is the play scene: a through ball in flight, both teams in
+frame, the ball and its trail visible at a glance.
+
+## Headless balance check
+
+```sh
+node simtest.mjs
+# plays 40 autopilot matches with different seeds and reports goals,
+# shots, passes, tackles, saves and 0-0 matches
+```
+
+(`simtest.mjs` lives beside the entry, not in it, so it ships nothing.)
 
 ## Hand in
 
