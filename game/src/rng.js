@@ -1,6 +1,7 @@
-// rng.js — a tiny seeded random generator so every match and every
-// staged screenshot scene plays back the same way twice.
-// mulberry32: small, fast, and deterministic for a fixed seed.
+// rng.js -- a tiny seeded random generator so every match and every
+// staged screenshot scene plays back the same way twice. The match owns
+// one generator (match.rng) and every dice roll in the game goes through
+// it, never through Math.random, so a fixed seed means a fixed game.
 export function mulberry32(seed) {
   let a = seed >>> 0;
   return function next() {
@@ -25,4 +26,18 @@ export function chance(rng, p) {
 // Pick one element of an array at random.
 export function pick(rng, items) {
   return items[Math.floor(rng() * items.length) % items.length];
+}
+
+// Pick one element with weights: items[i] is chosen with probability
+// weights[i] / sum(weights). Used for shot placement and pass choices,
+// where some options should come up more often than others.
+export function pickWeighted(rng, items, weights) {
+  let total = 0;
+  for (const w of weights) total += w;
+  let roll = rng() * total;
+  for (let i = 0; i < items.length; i += 1) {
+    roll -= weights[i];
+    if (roll <= 0) return items[i];
+  }
+  return items[items.length - 1];
 }
