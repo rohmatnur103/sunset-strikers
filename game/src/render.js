@@ -1,9 +1,16 @@
-// render.js — everything the player sees: the sunset sky and the crowd,
+// render.js -- everything the player sees: the sunset sky and the crowd,
 // the striped pitch with its markings and goals, the two teams, the ball
 // with its trail and shadow, the scoreboard and clock, and the title,
 // goal and full-time overlays. Pure drawing over the match state.
-import { VIEW, PITCH, PLAYER_RADIUS, BALL_RADIUS, clamp } from './pitch.js';
+// The frame is built to read at a glance when shrunk: a big ball with
+// a hard outline, numbered shirts, a scoreboard that always shows the
+// score and the clock, and overlays that sit in a panel instead of
+// hiding the pitch.
+import { VIEW, PITCH, PLAYER_RADIUS, BALL_RADIUS } from './pitch.js';
 import { TEAM_BY_KEY } from './teams.js';
+import { crowdJumpHeight, crowdWaveOffset, crowdExcitementLevel } from './crowd.js';
+import { formatMatchStats } from './stats.js';
+import { isWinded } from './stamina.js';
 
 const CROWD_COLORS = ['#f87171', '#fbbf24', '#34d399', '#60a5fa', '#f472b6', '#e2e8f0'];
 
@@ -48,19 +55,31 @@ function drawSky(ctx, state) {
   ctx.fillRect(PITCH.right + 30, 96, VIEW.width - PITCH.right - 30, PITCH.bottom - 92);
 }
 
+// The crowd reacts to the game: calm fans sway, buzzing fans bounce,
+// and a roaring stand jumps in a wave with scarves in the air.
 function drawCrowd(ctx, state) {
-  const bounce = state.crowdExcite > 0 ? 1 : 0;
-  const t = state.crowdTime || 0;
+  const mood = crowdExcitementLevel(state);
   for (let row = 0; row < 2; row += 1) {
     const yBase = row === 0 ? 78 : 668;
     for (let i = 0; i < 64; i += 1) {
-      const x = 24 + i * 19.6;
+      const x = 24 + i * 19.6 + crowdWaveOffset(state, i);
       const color = CROWD_COLORS[(i * 7 + row * 3) % CROWD_COLORS.length];
-      const jump = bounce ? Math.abs(Math.sin(t * 9 + i * 0.7)) * 7 * state.crowdExcite : 0;
+      const jump = crowdJumpHeight(state, i);
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x, yBase - jump, 4.2, 0, Math.PI * 2);
+      ctx.arc(x, yBase - jump, 5, 0, Math.PI * 2);
       ctx.fill();
+      // A roaring fan throws their arms up.
+      if (mood === 'roaring' && (i * 7 + row * 3) % 5 === 0) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x - 4, yBase - jump - 3);
+        ctx.lineTo(x - 7, yBase - jump - 11);
+        ctx.moveTo(x + 4, yBase - jump - 3);
+        ctx.lineTo(x + 7, yBase - jump - 11);
+        ctx.stroke();
+      }
     }
   }
 }
@@ -89,7 +108,7 @@ function drawPitch(ctx) {
   ctx.beginPath();
   ctx.arc(PITCH.cx, PITCH.cy, 4, 0, Math.PI * 2);
   ctx.fill();
-  // Penalty boxes and six-yard boxes, both ends.
+  // Penalty boxes, six-yard boxes and the penalty arc, both ends.
   for (const side of [0, 1]) {
     const x0 = side === 0 ? PITCH.left : PITCH.right;
     const dir = side === 0 ? 1 : -1;
@@ -103,6 +122,10 @@ function drawPitch(ctx) {
     ctx.beginPath();
     ctx.arc(x0 + dir * 112, PITCH.cy, 4, 0, Math.PI * 2);
     ctx.fill();
+    // The D: an arc outside the box, centred on the penalty spot.
+    ctx.beginPath();
+    ctx.arc(x0 + dir * 112, PITCH.cy, 58, dir > 0 ? -Math.PI / 3 : Math.PI * 2 / 3, dir > 0 ? Math.PI / 3 : Math.PI * 4 / 3);
+    ctx.stroke();
   }
   // Corner arcs.
   for (const [cx, cy, a0] of [
@@ -140,9 +163,9 @@ function drawGoals(ctx) {
       ctx.lineTo(Math.max(outer, inner), y);
       ctx.stroke();
     }
-    // Frame.
+    // Frame, with a bright crossbar.
     ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.moveTo(outer, top);
     ctx.lineTo(inner, top);
@@ -167,60 +190,79 @@ function drawPlayer(ctx, state, player) {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(player.x, player.y, PLAYER_RADIUS + 6, 0, Math.PI * 2);
+    ctx.arc(player.x, player.y, PLAYER_RADIUS + 7, 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(player.x, player.y - PLAYER_RADIUS - 16);
-    ctx.lineTo(player.x - 6, player.y - PLAYER_RADIUS - 26);
-    ctx.lineTo(player.x + 6, player.y - PLAYER_RADIUS - 26);
+    ctx.moveTo(player.x, player.y - PLAYER_RADIUS - 17);
+    ctx.lineTo(player.x - 6, player.y - PLAYER_RADIUS - 27);
+    ctx.lineTo(player.x + 6, player.y - PLAYER_RADIUS - 27);
     ctx.closePath();
     ctx.fill();
   }
-  // Shirt.
+  // Shirt with a darker trim ring.
   ctx.fillStyle = team.shirt;
   ctx.beginPath();
   ctx.arc(player.x, player.y, PLAYER_RADIUS, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = team.shirtDark;
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  // A small facing tick, so a dribbling player reads as moving.
+  ctx.strokeStyle = team.shirtDark;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(player.x + player.faceX * (PLAYER_RADIUS - 4), player.y + player.faceY * (PLAYER_RADIUS - 4));
+  ctx.lineTo(player.x + player.faceX * (PLAYER_RADIUS + 4), player.y + player.faceY * (PLAYER_RADIUS + 4));
   ctx.stroke();
   // Number.
   ctx.fillStyle = player.team === 'home' ? '#451a03' : '#042f2e';
-  ctx.font = 'bold 13px system-ui, sans-serif';
+  ctx.font = 'bold 15px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(String(player.num), player.x, player.y + 0.5);
-  // A tired player shows a small stamina bar.
-  if (player.stamina < 45) {
+  // A winded player shows a stamina bar: the controlled player and the
+  // carrier always, anyone else once they are running on empty.
+  const showBar = isWinded(player) && (state.match.controlled === player || state.ball.owner === player);
+  if (showBar) {
     ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.fillRect(player.x - 12, player.y + PLAYER_RADIUS + 4, 24, 4);
+    ctx.fillRect(player.x - 14, player.y + PLAYER_RADIUS + 5, 28, 5);
     ctx.fillStyle = player.stamina < 20 ? '#ef4444' : '#f59e0b';
-    ctx.fillRect(player.x - 12, player.y + PLAYER_RADIUS + 4, 24 * (player.stamina / 100), 4);
+    ctx.fillRect(player.x - 14, player.y + PLAYER_RADIUS + 5, 28 * (player.stamina / 100), 5);
   }
 }
 
 function drawBall(ctx, state) {
   const ball = state.ball;
-  // Fading trail while the ball flies fast.
+  const speed = Math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy);
+  // Fading trail while the ball flies fast, brighter than before so a
+  // shot reads as a shot even in a small screenshot.
   for (const t of ball.trail) {
-    ctx.fillStyle = 'rgba(255,255,255,' + (t.life * 0.35).toFixed(2) + ')';
+    ctx.fillStyle = 'rgba(255,255,255,' + (t.life * 0.5).toFixed(2) + ')';
     ctx.beginPath();
     ctx.arc(t.x, t.y, BALL_RADIUS * t.life, 0, Math.PI * 2);
     ctx.fill();
   }
   drawShadow(ctx, ball.x, ball.y, BALL_RADIUS);
   const drawY = ball.y - (ball.z || 0);
+  // A fast ball gets a glow ring, so it reads at speed.
+  if (speed > 380) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(ball.x, drawY, BALL_RADIUS + 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
   ctx.arc(ball.x, drawY, BALL_RADIUS, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#94a3b8';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 2.5;
   ctx.stroke();
   ctx.fillStyle = '#334155';
   ctx.beginPath();
-  ctx.arc(ball.x - 2, drawY - 1, 2.4, 0, Math.PI * 2);
+  ctx.arc(ball.x - 2, drawY - 1, 3, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -237,10 +279,19 @@ function drawScoreboard(ctx, state) {
   ctx.fill();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  // Team colour chips beside the score, so the kits read at a glance.
+  ctx.fillStyle = '#f59e0b';
+  ctx.beginPath();
+  ctx.arc(468, 30, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#14b8a6';
+  ctx.beginPath();
+  ctx.arc(812, 30, 8, 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 27px system-ui, sans-serif';
   ctx.fillText(
-    'AMB ' + state.score.home + ' – ' + state.score.away + ' TEA',
+    'AMB ' + state.score.home + ' - ' + state.score.away + ' TEA',
     640,
     30,
   );
@@ -250,7 +301,7 @@ function drawScoreboard(ctx, state) {
   ctx.textAlign = 'left';
   ctx.fillStyle = '#a7f3d0';
   ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillText('SUNSET STRIKERS · 5-a-side', 24, 30);
+  ctx.fillText('SUNSET STRIKERS - 5-a-side', 24, 30);
   ctx.textAlign = 'right';
   ctx.fillStyle = '#fde68a';
   ctx.font = 'bold 15px system-ui, sans-serif';
@@ -259,27 +310,44 @@ function drawScoreboard(ctx, state) {
   ctx.fillStyle = 'rgba(226, 232, 240, 0.75)';
   ctx.font = '14px system-ui, sans-serif';
   ctx.fillText(
-    'WASD move · Space shoot · X pass · Click aim · Q switch · R rematch after full time',
+    'WASD move - Space shoot - X pass - Click aim - Q switch - R rematch after full time',
     640,
     706,
   );
 }
 
-function drawOverlay(ctx, title, subtitle, hint) {
-  ctx.fillStyle = 'rgba(2, 20, 12, 0.62)';
-  ctx.fillRect(PITCH.left, 268, PITCH.right - PITCH.left, 204);
+// Overlays sit in a centred panel now, not a band across the whole
+// pitch, so the game stays visible around the message.
+function drawOverlay(ctx, title, subtitle, hint, extraLines) {
+  const panelW = 780;
+  const panelH = extraLines && extraLines.length ? 236 : 204;
+  const panelX = (VIEW.width - panelW) / 2;
+  const panelY = 258;
+  ctx.fillStyle = 'rgba(2, 20, 12, 0.68)';
+  roundRect(ctx, panelX, panelY, panelW, panelH, 16);
+  ctx.fill();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#fbbf24';
   ctx.font = 'bold 52px system-ui, sans-serif';
-  ctx.fillText(title, 640, 316);
+  ctx.fillText(title, 640, panelY + 58);
   ctx.fillStyle = '#ffffff';
   ctx.font = '26px system-ui, sans-serif';
-  ctx.fillText(subtitle, 640, 372);
+  ctx.fillText(subtitle, 640, panelY + 114);
+  let y = panelY + 156;
   if (hint) {
     ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
     ctx.font = '19px system-ui, sans-serif';
-    ctx.fillText(hint, 640, 414);
+    ctx.fillText(hint, 640, y);
+    y += 34;
+  }
+  if (extraLines) {
+    ctx.fillStyle = '#a7f3d0';
+    ctx.font = '17px system-ui, sans-serif';
+    for (const line of extraLines) {
+      ctx.fillText(line, 640, y);
+      y += 26;
+    }
   }
 }
 
@@ -288,15 +356,17 @@ function drawOverlays(ctx, state) {
     drawOverlay(
       ctx,
       'SUNSET STRIKERS',
-      'Amber FC vs Teal United — press any key or click to kick off',
-      'WASD / arrows move · Space shoot · X pass · Click aim a shot · Q switch player',
+      'Amber FC vs Teal United - press any key or click to kick off',
+      'WASD / arrows move - Space shoot - X pass - Click aim a shot - Q switch player',
+      null,
     );
   } else if (state.status === 'goal') {
     const scorer = state.goalTeam === 'home' ? 'AMBER FC' : 'TEAL UNITED';
     drawOverlay(
       ctx,
       'GOAL!',
-      'GOAL! ' + scorer + ' ' + state.score.home + ' – ' + state.score.away + ' — kickoff to follow',
+      scorer + ' ' + state.score.home + ' - ' + state.score.away + ' - kickoff to follow',
+      null,
       null,
     );
   } else if (state.status === 'end') {
@@ -306,11 +376,13 @@ function drawOverlays(ctx, state) {
         : state.score.away > state.score.home
           ? 'TEAL UNITED WIN'
           : 'DRAW';
+    const statsLines = formatMatchStats(state.stats);
     drawOverlay(
       ctx,
-      'FULL TIME — ' + winner,
-      'Final score AMB ' + state.score.home + ' – ' + state.score.away + ' TEA · press any key for a rematch',
+      'FULL TIME - ' + winner,
+      'Final score AMB ' + state.score.home + ' - ' + state.score.away + ' TEA - press any key for a rematch',
       null,
+      [statsLines[0] + '  -  ' + statsLines[1], statsLines[2] + '  -  ' + statsLines[3] + '  -  ' + statsLines[5]],
     );
   }
 }

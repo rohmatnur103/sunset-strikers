@@ -1,6 +1,9 @@
-// teams.js — the two squads. Amber FC (home, attacks right) against Teal
+// teams.js -- the two squads. Amber FC (home, attacks right) against Teal
 // United (away, attacks left). Five players a side: one keeper, two
-// defenders, one midfielder and one forward, each with a shirt number.
+// defenders, one midfielder and one forward, each with a shirt number --
+// and each with their own traits, so a forward is genuinely quicker and
+// a better finisher than a defender, and the two teams stay mirror images
+// of each other: same traits, same spots, no built-in edge either way.
 import { PITCH } from './pitch.js';
 
 export const HOME = {
@@ -23,6 +26,16 @@ export const AWAY = {
 
 export const TEAM_BY_KEY = { home: HOME, away: AWAY };
 
+// Traits by role. Pace scales top speed, shooting tightens a shot's
+// spread, tackling raises the chance a tackle comes off. The numbers
+// are the same for both teams, so the contest is decided by play.
+const ROLE_TRAITS = {
+  gk: { pace: 0.95, shooting: 0.7, tackling: 0.8 },
+  df: { pace: 0.97, shooting: 0.75, tackling: 1.12 },
+  mf: { pace: 1.02, shooting: 0.9, tackling: 1.0 },
+  fw: { pace: 1.08, shooting: 1.12, tackling: 0.85 },
+};
+
 // Where each shirt lines up for a kickoff, home on the left, away mirrored.
 const HOME_SPOTS = {
   1: { x: 96, y: 370, role: 'gk' },
@@ -39,6 +52,7 @@ function mirrorSpot(spot) {
 export function makePlayer(teamKey, num) {
   const team = TEAM_BY_KEY[teamKey];
   const spot = teamKey === 'home' ? HOME_SPOTS[num] : mirrorSpot(HOME_SPOTS[num]);
+  const traits = ROLE_TRAITS[spot.role];
   return {
     id: teamKey + num,
     team: teamKey,
@@ -55,9 +69,15 @@ export function makePlayer(teamKey, num) {
     // direction the player faces; the ball sits just ahead of it
     faceX: teamKey === 'home' ? 1 : -1,
     faceY: 0,
+    // per-player traits: pace, finishing and tackling by role
+    pace: traits.pace,
+    shooting: traits.shooting,
+    tackling: traits.tackling,
     // sprint stamina, 0..100; sprinting drains it, resting restores it
     stamina: 100,
     sprinting: false,
+    // seconds of change-of-pace burst left after beating a defender
+    burstTimer: 0,
     // seconds until this player may try a tackle again
     tackleTimer: 0,
     // seconds this player is staggered after being tackled
