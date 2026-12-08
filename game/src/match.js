@@ -1,7 +1,10 @@
-// match.js — the match itself: the state machine (title, play, goal,
+// match.js -- the match itself: the state machine (title, play, goal,
 // end), the 2-minute clock, kickoffs, goals, celebrations, rematches,
 // and the staged scenes used for screenshots. It owns the state every
-// other module reads: players, ball, score, clock and timers.
+// other module reads: players, ball, score, clock, crowd and timers.
+// A match can always end: at 0:00 the whistle goes, the full-time
+// screen shows the score and the match statistics, and any key starts
+// a rematch.
 import { PITCH, clamp, dist } from './pitch.js';
 import { mulberry32, range } from './rng.js';
 import { makeTeams, outfieldersOf } from './teams.js';
@@ -13,9 +16,14 @@ import {
   movePlayer,
   shootAtGoal,
   passTo,
+  throughBallTo,
   kickBall,
 } from './physics.js';
-import { updateAi, tacklePhase, choosePassTarget } from './ai.js';
+import { updateAi } from './ai.js';
+import { tacklePhase } from './defence.js';
+import { chooseThroughBallTarget, choosePassTarget } from './attack.js';
+import { freshStats, recordShot } from './stats.js';
+import { updateCrowd, crowdRoarOnGoal } from './crowd.js';
 
 export const MATCH_SECONDS = 120;
 export const GOAL_PAUSE = 2.6;
@@ -61,7 +69,7 @@ export class Match {
     this.confetti = [];
     this.crowdExcite = 0;
     this.crowdTime = 0;
-    this.stats = { passes: 0, shots: 0, tackles: 0, saves: 0, shotsBy: { home: 0, away: 0 }, savesBy: { home: 0, away: 0 }, tacklesBy: { home: 0, away: 0 }, passesBy: { home: 0, away: 0 }, completionsBy: { home: 0, away: 0 }, interceptionsBy: { home: 0, away: 0 } };
+    this.stats = freshStats();
     this.shot = null;
     this.kickoff(this.firstKickoff);
     this.status = 'title';
@@ -78,6 +86,7 @@ export class Match {
       p.faceY = 0;
       p.stamina = 100;
       p.sprinting = false;
+      p.burstTimer = 0;
       p.tackleTimer = 0;
       p.stagger = 0;
       p.shieldTimer = 0;
@@ -121,6 +130,7 @@ export class Match {
     this.statusLabel = '2:00 MATCH';
     this.sounds.ensure();
     this.sounds.whistle(false);
+    this.sounds.crowdBed();
   }
 
   rematch() {
@@ -129,6 +139,7 @@ export class Match {
     this.status = 'play';
     this.statusLabel = '2:00 MATCH';
     this.sounds.whistle(false);
+    this.sounds.crowdBed();
   }
 
   onGoal(teamKey) {
@@ -137,7 +148,7 @@ export class Match {
     this.status = 'goal';
     this.statusTimer = GOAL_PAUSE;
     this.statusLabel = 'GOAL!';
-    this.crowdExcite = 1;
+    crowdRoarOnGoal(this);
     this.ball.vx = 0;
     this.ball.vy = 0;
     this.ball.vz = 0;
@@ -169,7 +180,9 @@ export class Match {
   }
 
   // Drive the human-controlled player from the input snapshot, and fire
-  // shoot / pass / switch / aimed-shot actions on their edges.
+  // shoot / pass / switch / aimed-shot actions on their edges. A
+  // through ball goes to a runner in space when one is on; otherwise
+  // the pass finds feet.
   updateHuman(input, dt) {
     const p = this.controlled;
     if (!p) return;
@@ -186,10 +199,14 @@ export class Match {
       const d = dist(p.x, p.y, input.clickX, input.clickY);
       const speed = clamp(360 + d * 0.5, 380, 600);
       kickBall(this, p.x, p.y, input.clickX, input.clickY, speed, d > 260 ? 120 : 0);
-      this.stats.shots += 1;
+      recordShot(this.stats, p.team);
     } else if (input.pass) {
-      const target = choosePassTarget(this, p);
-      if (target) passTo(this, p, target);
+      const through = chooseThroughBallTarget(this, p);
+      if (through) throughBallTo(this, p, through.mate, through.spaceX, through.spaceY);
+      else {
+        const target = choosePassTarget(this, p);
+        if (target) passTo(this, p, target);
+      }
     }
   }
 
@@ -197,8 +214,7 @@ export class Match {
     // A staged screenshot scene is a frozen frame: it never advances,
     // so the same URL always renders the same picture.
     if (this.shot) return;
-    this.crowdTime += dt;
-    if (this.crowdExcite > 0) this.crowdExcite = Math.max(0, this.crowdExcite - dt * 0.35);
+    updateCrowd(this, dt);
     for (const c of this.confetti) {
       c.x += c.vx * dt;
       c.y += c.vy * dt;
@@ -221,8 +237,15 @@ export class Match {
       return;
     }
     if (this.status === 'goal') {
+      // The clock keeps running through a celebration, so a match
+      // always ends at 0:00 no matter how many goals were scored.
+      this.timeLeft -= dt;
       this.statusTimer -= dt;
       if (this.statusTimer <= 0) {
+        if (this.timeLeft <= 0) {
+          this.endMatch();
+          return;
+        }
         const conceding = this.goalTeam === 'home' ? 'away' : 'home';
         this.kickoff(conceding);
         this.status = 'play';
@@ -251,8 +274,10 @@ export class Match {
 
   // Staged scenes for screenshots (?shot=start|play|goal|end). Every
   // scene is built from fixed positions and a fixed seed, so the same
-  // URL always renders the same picture — and the scene is frozen, so
-  // it stays that picture however long the capture takes.
+  // URL always renders the same picture -- and the scene is frozen, so
+  // it stays that picture however long the capture takes. The play
+  // scene is a pass in flight, so the ball, its trail and both teams
+  // are visible at a glance; it is the cover.
   applyShot(name) {
     this.seed = 20261207;
     this.reset();
@@ -270,17 +295,31 @@ export class Match {
       this.place('home', 1, 96, 370);
       this.place('home', 2, 700, 238);
       this.place('home', 3, 700, 502);
-      this.place('home', 4, 948, 348);
-      this.place('home', 5, 1022, 296);
+      this.place('home', 4, 880, 330);
+      this.place('home', 5, 1040, 282);
       this.place('away', 1, 1188, 370);
-      this.place('away', 2, 1006, 302);
+      this.place('away', 2, 940, 372);
       this.place('away', 3, 1006, 462);
       this.place('away', 4, 818, 418);
       this.place('away', 5, 758, 300);
+      // A through ball in flight: from the home midfielder towards the
+      // forward's run, with a visible trail behind it. No owner, so the
+      // render draws the ball in the open, not glued to a foot.
       const carrier = this.players.find((p) => p.team === 'home' && p.num === 4);
-      this.ball.owner = carrier;
-      this.ball.x = carrier.x + 17;
-      this.ball.y = carrier.y;
+      this.ball.owner = null;
+      this.ball.x = 962;
+      this.ball.y = 306;
+      this.ball.z = 26;
+      this.ball.vx = 420;
+      this.ball.vy = -28;
+      this.ball.vz = 40;
+      this.ball.trail = [
+        { x: 890, y: 328, life: 0.35 },
+        { x: 912, y: 322, life: 0.5 },
+        { x: 934, y: 315, life: 0.7 },
+        { x: 950, y: 310, life: 0.9 },
+      ];
+      this.ball.lastTouch = 'home';
       this.carrierTeam = 'home';
       this.controlled = carrier;
       return;
@@ -309,6 +348,20 @@ export class Match {
       this.score = { home: 3, away: 2 };
       this.timeLeft = 0;
       this.crowdExcite = 0.7;
+      // A finished match worth showing: the stats the full-time screen
+      // reports, so the end scene proves the match was really played.
+      this.stats = {
+        passes: 43,
+        shots: 11,
+        tackles: 9,
+        saves: 5,
+        shotsBy: { home: 6, away: 5 },
+        savesBy: { home: 2, away: 3 },
+        tacklesBy: { home: 5, away: 4 },
+        passesBy: { home: 24, away: 19 },
+        completionsBy: { home: 19, away: 15 },
+        interceptionsBy: { home: 4, away: 5 },
+      };
       return;
     }
   }

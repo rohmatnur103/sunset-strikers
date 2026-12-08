@@ -1,7 +1,8 @@
-// main.js — the entry point: builds a Match, wires input and the canvas,
+// main.js -- the entry point: builds a Match, wires input and the canvas,
 // and runs the fixed-step loop. In a browser it boots itself; in Node it
-// exports createGame so a headless harness can step matches directly.
-// Staged scenes: open index.html?shot=start|play|goal|end.
+// exports createGame so a headless harness can step matches directly
+// with no canvas at all. Staged scenes: open index.html?shot=start|
+// play|goal|end for the frozen frames the screenshots are taken from.
 import { VIEW } from './pitch.js';
 import { Match } from './match.js';
 import { drawScene } from './render.js';
@@ -42,6 +43,17 @@ export function readShot(explicit) {
     /* no URL available: play normally */
   }
   return null;
+}
+
+// Run one whole headless match: autopilot both teams for a fixed number
+// of seconds and hand back the finished match, for simulations that
+// check balance, goals and crashes without a browser.
+export function simulateMatch(seed, seconds) {
+  const game = createGame(null, { seed, autoPilot: true });
+  game.match.start();
+  const steps = Math.floor(seconds * 60);
+  for (let i = 0; i < steps; i += 1) game.step(STEP);
+  return game.match;
 }
 
 function boot() {

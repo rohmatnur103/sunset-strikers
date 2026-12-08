@@ -1,6 +1,9 @@
-// physics.js — how the ball and the players move: friction, bouncing,
-// carrying, passing, shooting, picking up a loose ball, and spotting a
-// goal. Pure functions over the match state; no drawing, no input.
+// physics.js -- how the ball and the players move: friction, bouncing,
+// carrying, passing, through balls, shooting, picking up a loose ball,
+// and spotting a goal. Pure functions over the match state; no drawing,
+// no input. A pass travels, a shot rises off the grass and dips, and
+// a loose ball is won by the player who gets there first -- so the
+// game feels like football instead of magnets chasing a dot.
 import {
   PITCH,
   PLAYER_RADIUS,
@@ -13,23 +16,38 @@ import {
   insideMouth,
 } from './pitch.js';
 import { range } from './rng.js';
+import {
+  staminaSpeedFactor,
+  spendSprintStamina,
+  recoverStamina,
+  burstSpeedFactor,
+  tickBurst,
+} from './stamina.js';
+import { recordPass, recordShot, recordCompletion, recordInterception } from './stats.js';
+import { crowdBuzzOnShot } from './crowd.js';
+import { pickShotCorner } from './attack.js';
 
 export const BALL_MAX_SPEED = 640;
 export const PLAYER_BASE_SPEED = 178;
 export const SPRINT_MULTIPLIER = 1.34;
-export const PICKUP_RADIUS = 26;
+export const PICKUP_RADIUS = 28;
 export const PICKUP_MAX_SPEED = 330;
 
-// Top speed of a player, scaled by stamina: a tired player runs slower.
+// Top speed of a player: base pace, scaled by stamina and by role
+// traits -- a fresh forward is quicker than a tired defender -- with
+// a sprint multiplier, a short burst after beating a man, and a small
+// keeper bonus so the keeper can reach the edge of the box.
 export function playerTopSpeed(player) {
-  const staminaFactor = 0.72 + 0.28 * (player.stamina / 100);
+  const staminaFactor = staminaSpeedFactor(player);
   const sprint = player.sprinting ? SPRINT_MULTIPLIER : 1;
+  const burst = burstSpeedFactor(player);
   const keeperFactor = player.role === 'gk' ? 1.05 : 1;
-  return PLAYER_BASE_SPEED * staminaFactor * sprint * keeperFactor;
+  return PLAYER_BASE_SPEED * player.pace * staminaFactor * sprint * burst * keeperFactor;
 }
 
 // Steer a player towards a desired velocity, with quick acceleration so
 // the game feels responsive, then clamp the player inside the pitch.
+// Sprinting drains stamina; everything else restores it.
 export function movePlayer(player, wantVx, wantVy, dt) {
   const accel = 1400;
   const top = playerTopSpeed(player);
@@ -51,12 +69,11 @@ export function movePlayer(player, wantVx, wantVy, dt) {
     player.faceX = player.vx / speed;
     player.faceY = player.vy / speed;
   }
-  // Stamina: sprinting drains it, everything else restores it.
+  tickBurst(player, dt);
   if (player.sprinting && speed > 60) {
-    player.stamina = Math.max(0, player.stamina - 20 * dt);
-    if (player.stamina <= 0) player.sprinting = false;
+    spendSprintStamina(player, dt, true);
   } else {
-    player.stamina = Math.min(100, player.stamina + 11 * dt);
+    recoverStamina(player, dt);
   }
 }
 
@@ -86,7 +103,7 @@ export function separatePlayers(players) {
 }
 
 // Launch the ball from a player towards a target point. `lift` gives the
-// shot height, so a hard shot rises off the grass.
+// shot height, so a hard shot rises off the grass and dips late.
 export function kickBall(state, fromX, fromY, targetX, targetY, speed, lift) {
   const dir = unitTo(fromX, fromY, targetX, targetY);
   const ball = state.ball;
@@ -110,28 +127,38 @@ export function passTo(state, passer, mate) {
   const speed = clamp(300 + d * 0.55, 320, 470);
   kickBall(state, passer.x, passer.y, tx, ty, speed, 0);
   mate.shieldTimer = 0.35;
-  state.stats.passes += 1;
-  state.stats.passesBy[passer.team] += 1;
+  recordPass(state.stats, passer.team);
   state.sounds.pass();
 }
 
-// Shoot at the goal a team attacks, aiming at the corner farthest from
-// the keeper, with a little spread so not every shot is identical.
+// A through ball into space: played ahead of a runner, lifted over the
+// pressing defender so it sails into the grass in front of them, at a
+// pace the runner meets at full stride. The receiver gets the same
+// first-touch protection as a normal pass.
+export function throughBallTo(state, passer, mate, spaceX, spaceY) {
+  const d = dist(passer.x, passer.y, spaceX, spaceY);
+  const speed = clamp(420 + d * 0.45, 430, 560);
+  const lift = range(state.rng, 55, 85);
+  kickBall(state, passer.x, passer.y, spaceX, spaceY, speed, lift);
+  mate.shieldTimer = 0.4;
+  recordPass(state.stats, passer.team);
+  state.sounds.pass();
+}
+
+// Shoot at the goal a team attacks, aiming at the corner the keeper is
+// farthest from, with a spread that a good finisher tightens. Close in,
+// the shot is a low driven effort; from distance it rises and dips.
+// The crowd rises with every shot.
 export function shootAtGoal(state, shooter, power) {
   const goal = attackedGoal(shooter.team);
-  const keeper = state.players.find(
-    (p) => p.team !== shooter.team && p.role === 'gk',
-  );
-  const farY =
-    keeper && keeper.y < PITCH.cy
-      ? PITCH.cy + PITCH.goalHalf - 14
-      : PITCH.cy - PITCH.goalHalf + 14;
-  const spread = range(state.rng, -16, 16);
+  const targetY = pickShotCorner(state, shooter);
+  const spread = range(state.rng, -16, 16) / shooter.shooting;
   const speed = clamp(440 + power * 160, 440, 600);
-  const lift = range(state.rng, 90, 170);
-  kickBall(state, shooter.x, shooter.y, goal.x, farY + spread, speed, lift);
-  state.stats.shots += 1;
-  state.stats.shotsBy[shooter.team] += 1;
+  const distToGoal = dist(shooter.x, shooter.y, goal.x, goal.y);
+  const lift = distToGoal < 220 ? range(state.rng, 25, 60) : range(state.rng, 90, 190);
+  kickBall(state, shooter.x, shooter.y, goal.x, targetY + spread, speed, lift);
+  recordShot(state.stats, shooter.team);
+  crowdBuzzOnShot(state);
 }
 
 // Step the ball one tick: friction, gravity for lifted shots, bounces off
@@ -148,6 +175,10 @@ export function stepBall(state, dt) {
     ball.vx = o.vx;
     ball.vy = o.vy;
     ball.vz = 0;
+    // A carried ball leaves no trail behind: fade any old flight
+    // trail out instead of drawing it under the carrier's feet.
+    for (const t of ball.trail) t.life -= dt * 3.2;
+    while (ball.trail.length && ball.trail[0].life <= 0) ball.trail.shift();
     return null;
   }
   ball.x += ball.vx * dt;
@@ -180,7 +211,7 @@ export function stepBall(state, dt) {
   // Leave a fading trail while the ball flies fast.
   if (speed > 380) {
     ball.trail.push({ x: ball.x, y: ball.y, life: 1 });
-    if (ball.trail.length > 12) ball.trail.shift();
+    if (ball.trail.length > 14) ball.trail.shift();
   }
   for (const t of ball.trail) t.life -= dt * 3.2;
   while (ball.trail.length && ball.trail[0].life <= 0) ball.trail.shift();
@@ -231,8 +262,8 @@ export function tryPickup(state) {
     // A loose ball picked up by the team that last touched it completes
     // their pass; picked up by the other team, it is an interception.
     if (ball.lastTouch) {
-      if (ball.lastTouch === best.team) state.stats.completionsBy[best.team] += 1;
-      else state.stats.interceptionsBy[best.team] += 1;
+      if (ball.lastTouch === best.team) recordCompletion(state.stats, best.team);
+      else recordInterception(state.stats, best.team);
     }
     state.carrierTeam = best.team;
     if (best.team === 'home') state.match.autoSwitchTo(best);

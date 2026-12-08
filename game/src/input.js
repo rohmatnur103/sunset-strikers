@@ -1,6 +1,8 @@
-// input.js — keyboard and mouse, turned into one small snapshot the match
+// input.js -- keyboard and mouse, turned into one small snapshot the match
 // reads every tick. Movement keys are held; shoot, pass, switch and click
 // are edges, consumed by the match and cleared at the end of each tick.
+// Holding Shift sprints, which drains stamina, so sprinting is a choice
+// the player makes, not the default way to move.
 export function createInput() {
   return {
     // movement vector, each component -1..1
