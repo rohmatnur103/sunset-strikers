@@ -1,12 +1,16 @@
-// audio.js — every sound in the game is synthesised with WebAudio, so the
+// audio.js -- every sound in the game is synthesised with WebAudio, so the
 // game ships no audio files and never needs the network. Every public
 // method is wrapped so a browser without audio (or with it blocked) can
-// never throw: silence is always an acceptable fallback.
+// never throw: silence is always an acceptable fallback. The crowd bed
+// is a low looped murmur under the match that swells when the crowd
+// roars, so a goal sounds as big as it looks.
 export class SoundBank {
   constructor() {
     this.ctx = null;
     this.master = null;
     this.enabled = true;
+    this.crowdBedGain = null;
+    this.crowdBedSrc = null;
   }
 
   // Create the audio context on first use (called from a user gesture).
@@ -40,6 +44,44 @@ export class SoundBank {
   // A soft click when the ball hits a wall or a post.
   bounce() {
     this.tone(220, 0.05, 0.25, 'square', 300);
+  }
+
+  // The crowd murmur under the match: looped filtered noise at a low
+  // level, started on kickoff. Never throws, never starts twice.
+  crowdBed() {
+    try {
+      if (!this.ensure()) return;
+      if (this.crowdBedSrc) return;
+      const buffer = this.noiseBuffer(2);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 500;
+      filter.Q.value = 0.4;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.05;
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      src.start();
+      this.crowdBedSrc = src;
+      this.crowdBedGain = gain;
+    } catch (err) {
+      /* stay silent */
+    }
+  }
+
+  // Lift or settle the crowd bed: 0 is the murmur, 1 is a roar.
+  setCrowdBed(level) {
+    try {
+      if (!this.crowdBedGain || !this.ctx) return;
+      const target = 0.05 + level * 0.16;
+      this.crowdBedGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.4);
+    } catch (err) {
+      /* stay silent */
+    }
   }
 
   // A referee whistle: one short blast, or a long blast at full time.
